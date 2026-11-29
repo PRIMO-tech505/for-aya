@@ -1,0 +1,880 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>For Aya</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#000000">
+<meta property="og:type" content="website">
+<meta property="og:title" content="For Aya">
+<meta property="og:description" content="tap the lock">
+<meta property="og:image" content="https://primo-tech505.github.io/for-aya/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; overscroll-behavior: none;
+    touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  #mute { position: fixed; top: calc(10px + env(safe-area-inset-top)); right: 10px; width: 44px; height: 44px;
+    border-radius: 50%; border: 1px solid rgba(255,255,255,.18); background: rgba(20,14,28,.45); color: #e9dff0;
+    display: grid; place-items: center; padding: 0; cursor: pointer; opacity: .75; touch-action: manipulation; }
+  #mute[hidden] { display: none; }
+  #mute svg { width: 20px; height: 20px; }
+  #safe { position: fixed; bottom: 0; height: env(safe-area-inset-bottom); width: 0; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<button id="mute" aria-label="Mute music" hidden>
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor" stroke="none"/>
+    <path id="waves" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>
+    <path id="cross" d="M16 9l6 6M22 9l-6 6" style="display:none"/>
+  </svg>
+</button>
+<div id="safe"></div>
+<script>
+"use strict";
+// =========================== EDIT HERE ===========================
+const NAME        = "Aya";
+const ROSE_LINE   = "for you, Aya";               // door 2: shown under the rose
+const LOCKET_LINE = "always close to my heart";   // door 3: shown under the open locket
+const FINAL_LINE  = "you're my favorite person";  // ending: under her name
+const SIGNATURE   = "PRIMO";
+const HINT_LOCK = "tap the lock", HINT_DOOR = "tap door #", HINT_BACK = "tap to go back";
+const SONG = "song.mp3";                          // optional; the mute button only shows if it plays
+const PHRASES = [
+  "I love you", "Je t'aime", "Te quiero", "Ti amo", "Ich liebe dich", "Eu te amo", "Ik hou van jou",
+  "Seni seviyorum", "Kocham cię", "Jag älskar dig", "Kanbghik", "كنبغيك", "أحبك", "Te iubesc",
+  "Szeretlek", "Mahal kita", "사랑해", "愛してる", "我爱你", "Я тебя люблю", "Σ'αγαπώ", "Nakupenda",
+  "Rakastan sinua", "Miluji tě", "Volim te", "Aku cinta kamu", "Jeg elsker deg", "T'estimo",
+  "Maite zaitut", "Anh yêu em", "Ana bahebek", "Te amo", "Mi amas vin", "Saranghae",
+];
+// ================================================================
+
+const cv = document.getElementById("c"), ctx = cv.getContext("2d", { alpha: false });
+const bc1 = document.createElement("canvas"), b1 = bc1.getContext("2d");
+const bc2 = document.createElement("canvas"), b2 = bc2.getContext("2d");
+const MONO = 'Menlo, Consolas, "DejaVu Sans Mono", "Roboto Mono", "Liberation Mono", "Courier New", monospace';
+const SANS = '-apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+const SERIF = 'Didot, "Bodoni 72", Georgia, "Times New Roman", serif';
+const STILL = /[?&]still/.test(location.search);   // for the link-preview screenshot
+
+const TAU = Math.PI * 2;
+const clamp = (x, a = 0, b = 1) => x < a ? a : x > b ? b : x;
+const ease = x => (x = clamp(x), x * x * (3 - 2 * x));
+const easeOut = x => 1 - Math.pow(1 - clamp(x), 3);
+const lerp = (a, b, t) => a + (b - a) * t;
+const fract = x => x - Math.floor(x);
+const hash = x => fract(Math.sin(x * 127.1 + 311.7) * 43758.5453);
+function hf(u, v) { const a = u * u + v * v - 1; return a * a * a - u * u * v * v * v; }  // heart: inside <= 0
+function rng(seed) { return () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+  t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const C = s => s.charCodeAt(0);
+const K = (a, b) => (a + 512) * 1024 + (b + 512);
+const CH_ = {}; for (const s of "=-.+*:%\\/|@#&()_^'`,~ovV<>8$Bo") CH_[s] = C(s);
+
+// ------------------------------------------------------------------ grid + glyph atlas
+let W, H, dpr, maxDpr = 3, U, cw, ch, cwD, chD, COLS, ROWS, N, OX, OY, OXD, OYD, fontD, safeB = 0;
+let HX, HY, HS, FCX, FCY, FR, IC0, IC1, IR0, IR1;
+let gCh, gCol, RND, JIT, STC, STK, STV;
+let pages, pctx, slots, nSl, slotW, slotH, PADD, perRow, perPage;
+
+function resetAtlas() { pages = []; pctx = []; slots = new Map(); nSl = 0; }
+function slotFor(code, q) {
+  const key = code * 32768 + q;
+  let s = slots.get(key);
+  if (s !== undefined) return s;
+  if (nSl >= perPage * 8) resetAtlas();
+  const p = (nSl / perPage) | 0;
+  if (p >= pages.length) {
+    const c = document.createElement("canvas"); c.width = c.height = 1024;
+    const g = c.getContext("2d"); g.font = `bold ${fontD}px ${MONO}`; g.textAlign = "center"; g.textBaseline = "middle";
+    pages.push(c); pctx.push(g);
+  }
+  const k = nSl % perPage, g = pctx[p];
+  g.fillStyle = `rgb(${((q >> 10) & 31) * 8 + 4},${((q >> 5) & 31) * 8 + 4},${(q & 31) * 8 + 4})`;
+  g.fillText(String.fromCharCode(code), (k % perRow) * slotW + slotW / 2, ((k / perRow) | 0) * slotH + slotH / 2 + 0.5);
+  slots.set(key, nSl);
+  return nSl++;
+}
+function put(i, code, r, g, b) {
+  gCh[i] = code;
+  gCol[i] = (r > 255 ? 255 : r < 0 ? 0 : r | 0) << 16 | (g > 255 ? 255 : g < 0 ? 0 : g | 0) << 8 | (b > 255 ? 255 : b < 0 ? 0 : b | 0);
+}
+function drawGrid() {
+  for (let r = 0; r < ROWS; r++) {
+    const dy = OYD + r * chD - PADD;
+    for (let c = 0; c < COLS; c++) {
+      const i = r * COLS + c, code = gCh[i];
+      if (!code) continue;
+      const col = gCol[i], q = ((col >>> 19) & 31) << 10 | ((col >>> 11) & 31) << 5 | ((col >>> 3) & 31);
+      if (!q) continue;
+      const s = slotFor(code, q), p = (s / perPage) | 0, k = s - p * perPage;
+      ctx.drawImage(pages[p], (k % perRow) * slotW, ((k / perRow) | 0) * slotH, slotW, slotH, OXD + c * cwD - PADD, dy, slotW, slotH);
+    }
+  }
+}
+function forCells(x0, y0, x1, y1, fn) {
+  const c0 = Math.max(0, Math.floor((x0 - OX) / cw)), c1 = Math.min(COLS - 1, Math.floor((x1 - OX) / cw));
+  const r0 = Math.max(0, Math.floor((y0 - OY) / ch)), r1 = Math.min(ROWS - 1, Math.floor((y1 - OY) / ch));
+  for (let r = r0; r <= r1; r++) { const y = OY + (r + .5) * ch;
+    for (let c = c0; c <= c1; c++) fn(c, r, OX + (c + .5) * cw, y, r * COLS + c); }
+}
+const cellAt = (x, y) => { const c = Math.floor((x - OX) / cw), r = Math.floor((y - OY) / ch);
+  return c < 0 || r < 0 || c >= COLS || r >= ROWS ? -1 : r * COLS + c; };
+const inFrame = i => { const c = i % COLS, r = (i / COLS) | 0; return c >= IC0 && c <= IC1 && r >= IR0 && r <= IR1; };
+let MLO = 0, MHI = 9;                                // dissolve mask: draw only cells with MLO <= RND < MHI
+const mask = (lo, hi) => { MLO = lo; MHI = hi; };
+const V = i => RND[i] >= MLO && RND[i] < MHI;
+
+function textMask(text, rows, font, maxCols) {
+  const c = document.createElement("canvas"), g = c.getContext("2d"), F = 160;
+  g.font = font.replace("#", F);
+  const w = Math.ceil(g.measureText(text).width) + 60, h = F * 2;
+  c.width = w; c.height = h;
+  g.font = font.replace("#", F); g.fillStyle = "#fff"; g.textBaseline = "middle"; g.fillText(text, 30, h / 2);
+  const d = g.getImageData(0, 0, w, h).data;
+  let x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[(y * w + x) * 4 + 3] > 60) {
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+  let cols = Math.max(1, Math.round(bw / bh * rows * ch / cw));
+  if (maxCols && cols > maxCols) { rows = Math.max(3, Math.round(rows * maxCols / cols)); cols = maxCols; }
+  const set = new Set(), keys = [];
+  for (let ry = 0; ry < rows; ry++) for (let rx = 0; rx < cols; rx++) {
+    let sum = 0;
+    for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) {
+      const sx = Math.floor(x0 + (rx + (a + .5) / 4) * bw / cols), sy = Math.floor(y0 + (ry + (b + .5) / 4) * bh / rows);
+      sum += d[(sy * w + sx) * 4 + 3];
+    }
+    if (sum / 16 > 105) { const dc = rx - (cols >> 1), dr = ry - (rows >> 1); set.add(K(dc, dr)); keys.push([dc, dr]); }
+  }
+  return { set, keys, cols, rows };
+}
+function heartMask(rad) {
+  const set = new Set(), keys = [], n = Math.ceil(rad / cw) + 2, m = Math.ceil(rad / ch) + 2;
+  for (let dr = -m; dr <= m; dr++) for (let dc = -n; dc <= n; dc++)
+    if (hf(dc * cw / rad, -dr * ch / rad + 0.15) <= 0) { set.add(K(dc, dr)); keys.push([dc, dr]); }
+  return { set, keys };
+}
+
+// ------------------------------------------------------------------ calendar geometry
+const INNER = 0.86, SPLIT = 0.2, GU = 0.05, GV = 0.06, PK = 0.62;
+const DOORC = [null, [70, 150, 255], [150, 112, 255], [70, 225, 160]];
+const NUMC = [null, [255, 214, 120], [240, 62, 84], [255, 214, 120]];
+function classify(u, v) {
+  if (hf(u, v) > 0) return -2;
+  if (hf(u / INNER, v / INNER) > 0) return 0;
+  if (v > SPLIT + GV) return u < -GU ? 1 : u > GU ? 2 : -1;
+  return v < SPLIT - GV ? 3 : -1;
+}
+const DB = [null];                                   // door bbox in heart units (resolution independent)
+for (let d = 1; d <= 3; d++) {
+  let a = 9, b = -9, e = 9, f = -9;
+  for (let u = -1.2; u <= 1.2; u += 0.01) for (let v = -1.1; v <= 1.3; v += 0.01)
+    if (classify(u, v) === d) { a = Math.min(a, u); b = Math.max(b, u); e = Math.min(e, v); f = Math.max(f, v); }
+  DB.push({ u0: a, u1: b, v0: e, v1: f, au: (a + b) / 2, av: (e + f) / 2 });
+}
+let DCELL, NUMM, MINIH, FLOATH, NAMEM, INITM, PED, STARS, WORDS, ENV, NAMEP;
+
+// ------------------------------------------------------------------ layout (on load + resize)
+function layout() {
+  W = innerWidth; H = innerHeight;
+  dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+  safeB = parseFloat(getComputedStyle(document.getElementById("safe")).height) || 0;
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  bc1.width = Math.ceil(cv.width / 4); bc1.height = Math.ceil(cv.height / 4);
+  bc2.width = Math.ceil(cv.width / 12); bc2.height = Math.ceil(cv.height / 12);
+  U = Math.min(W, H * 0.58);
+  cwD = Math.max(4, Math.round(U / 72 * dpr)); cw = cwD / dpr;
+  chD = Math.round(cwD * 1.65); ch = chD / dpr;
+  fontD = Math.round(cwD * 1.62); PADD = Math.ceil(cwD * 0.5);
+  slotW = cwD + 2 * PADD; slotH = chD + 2 * PADD;
+  perRow = Math.floor(1024 / slotW); perPage = perRow * Math.floor(1024 / slotH);
+  resetAtlas();
+  COLS = Math.ceil(W / cw) + 1; ROWS = Math.ceil(H / ch) + 1; N = COLS * ROWS;
+  OXD = Math.round((cv.width - COLS * cwD) / 2); OYD = Math.round((cv.height - ROWS * chD) / 2);
+  OX = OXD / dpr; OY = OYD / dpr;
+  HX = W / 2; HY = H * 0.47; HS = U * 0.265;
+  FR = Math.min(U * 0.44, H * 0.27); FCX = W / 2; FCY = H * 0.42;
+  IC0 = Math.ceil((FCX - FR + 7 - OX) / cw); IC1 = Math.floor((FCX + FR - 7 - OX) / cw) - 1;
+  IR0 = Math.ceil((FCY - FR + 7 - OY) / ch); IR1 = Math.floor((FCY + FR - 7 - OY) / ch) - 1;
+  gCh = new Uint16Array(N); gCol = new Uint32Array(N);
+  RND = new Float32Array(N); JIT = new Float32Array(N); STC = new Uint16Array(N); STK = new Float32Array(N); STV = new Uint8Array(N);
+  const r = rng(2026), maxd = Math.hypot(W / 2, H / 2);
+  const streak = [["=", 1], ["=", 1], ["=", 1], ["-", .72], ["-", .72], [".", .55], ["+", .9], ["*", 1.1], [":", .6], ["=", 1]];
+  for (let i = 0; i < N; i++) {
+    const c = i % COLS, rr = (i / COLS) | 0, x = OX + (c + .5) * cw, y = OY + (rr + .5) * ch;
+    RND[i] = 0.6 * r() + 0.4 * Math.hypot(x - HX, y - HY) / maxd;
+    JIT[i] = r();
+    const len = 3 + ((hash(rr * 7.1) * 4) | 0), seg = Math.floor((c + hash(rr * 3.3) * 10) / len);
+    const s = streak[(hash(seg * 12.9898 + rr * 78.233) * streak.length) | 0];
+    STC[i] = C(s[0]); STK[i] = s[1] * (0.9 + 0.2 * JIT[i]); STV[i] = hash(seg * 3.1 + rr * 5.7) < 0.12 ? 1 : 0;
+  }
+  DCELL = [null]; NUMM = [null];
+  for (let d = 1; d <= 3; d++) {
+    // number sits at the door's visual centre, slightly towards the heart middle
+    const u = d === 3 ? 0 : DB[d].au * 0.85, v = d === 3 ? DB[d].av + 0.12 : DB[d].av + 0.05;
+    DCELL.push([Math.floor((HX + u * HS - OX) / cw), Math.floor((HY - v * HS - OY) / ch)]);
+    NUMM.push(textMask(String(d), 5, `bold #px ${SANS}`).set);
+  }
+  MINIH = heartMask(2.6 * cw).set;
+  FLOATH = heartMask(1.6 * cw).keys;
+  NAMEM = textMask(NAME, 10, `bold #px ${SANS}`, Math.floor(1.4 * HS / cw));
+  INITM = textMask(NAME[0].toUpperCase(), 5, `bold #px ${SERIF}`).set;
+  PED = [null];
+  for (let d = 1; d <= 3; d++) PED.push([FCX, FCY + FR + ch * 0.9 + (DB[d].v1 - DB[d].av) * HS * PK]);
+  STARS = [];
+  const ns = Math.round(W * H / 2100);
+  for (let k = 0; k < ns; k++) STARS.push([cellAt(r() * W, r() * H), r() * TAU, 0.5 + r() * 1.8, r() < 0.16, r() < 0.12 ? (r() < .5 ? 1 : 2) : 0]);
+  layoutWords(); layoutEnvelope(); layoutName();
+  heat = new Float32Array(N);
+  perfN = 0; perfT = 0;
+}
+
+// ------------------------------------------------------------------ stars + wings
+function drawStars(t, skipFrame) {
+  for (const [i, ph, sp, big, tint] of STARS) {
+    if (i < 0 || (skipFrame && inFrame(i))) continue;
+    const b = 0.14 + 0.86 * Math.pow(Math.max(0, Math.sin(t * sp + ph)), 3);
+    const col = tint === 1 ? [255, 190, 215] : tint === 2 ? [190, 210, 255] : [235, 235, 255];
+    put(i, big ? (b > .7 ? CH_["*"] : CH_["+"]) : CH_["."], col[0] * b, col[1] * b, col[2] * b);
+  }
+}
+// wings: a fan of feathers from a shoulder hidden behind the heart; long primaries on top, coverts layered over them
+const NF = 13;
+function feather(X, Y, ang, L, W0) {          // X outward, Y up (heart units); returns [along 0..1, across -1..1]
+  const c = Math.cos(ang), s = Math.sin(ang), a = X * c + Y * s;
+  if (a < 0 || a > L) return null;
+  const q = a / L, bend = 0.06 * q * q;     // tips curl slightly upward
+  const w = W0 * (q < 0.55 ? 0.45 + 0.55 * Math.sin(q / 0.55 * Math.PI / 2) : Math.sqrt(Math.max(0, 1 - Math.pow((q - 0.55) / 0.45, 2))));
+  const acr = -X * s + Y * c - bend;
+  return Math.abs(acr) > w ? null : [q, acr / w];
+}
+const slopeCh = (dx, dy) => Math.abs(dx) < 0.38 * Math.abs(dy) ? CH_["|"] : Math.abs(dy) < 0.38 * Math.abs(dx) ? CH_["-"] : dx * dy < 0 ? CH_["/"] : CH_["\\"];
+function drawWings(t, dy = 0) {
+  const fl = Math.sin(t * 1.8), rot = 0.09 * fl, spread = 1 + 0.06 * Math.sin(t * 1.8 + 0.6);
+  for (const s of [-1, 1]) {
+    const shx = HX + s * 0.82 * HS, shy = HY + dy - 0.42 * HS;
+    const xa = shx, xb = HX + s * 1.95 * HS;
+    forCells(Math.min(xa, xb), shy - 1.5 * HS, Math.max(xa, xb), shy + 1.25 * HS, (c, r, x, y, i) => {
+      if (!V(i)) return;
+      const X = (x - shx) * s / HS, Y = (shy - y) / HS;
+      if (X < 0.05) return;
+      const th = Math.atan2(Y, X) - rot, rho = Math.hypot(X, Y), Xr = rho * Math.cos(th), Yr = rho * Math.sin(th);
+      let hit = null, kk = 0, tier = 0, ang = 0;
+      for (let k = 0; k < NF - 3 && !hit; k++) {            // coverts (short, on top)
+        const tt = k / (NF - 4); ang = lerp(1.0, -0.95, tt) * spread;
+        hit = feather(Xr, Yr, ang, lerp(0.6, 0.42, tt), 0.17); kk = k; tier = 1;
+      }
+      for (let k = 0; k < NF && !hit; k++) {                // flight feathers
+        const tt = k / (NF - 1); ang = lerp(1.12, -1.1, tt) * spread;
+        hit = feather(Xr, Yr, ang, tt < 0.4 ? lerp(1.3, 0.98, tt / 0.4) : lerp(0.98, 0.92, (tt - 0.4) / 0.6), 0.16); kk = k; tier = 2;
+      }
+      if (!hit) return;
+      const [q, rel] = hit, ar = Math.abs(rel), dxs = Math.cos(ang + rot) * s, dys = -Math.sin(ang + rot);
+      let code, b;
+      if (ar > 0.8) { code = slopeCh(dxs, dys); b = 0.75; }                    // feather outline
+      else if (ar < 0.2 && tier === 2) { code = slopeCh(dxs, dys); b = 0.7; }    // shaft
+      else { code = tier === 1 ? CH_[":"] : (ar > 0.5 ? CH_[":"] : CH_["."]); b = 0.6; }                // soft barbs
+      if (q > 0.94) code = CH_["'"];
+      b *= (tier === 1 ? 1.1 : 1 - 0.3 * q) * (kk % 2 ? 1 : 0.86) * (0.9 + 0.1 * Math.sin(t * 2.3 + kk));
+      if (JIT[i] > 0.985) { const tw = Math.pow(Math.max(0, Math.sin(t * 3 + JIT[i] * 400)), 4); if (tw > .3) { put(i, CH_["*"], 255 * tw, 250 * tw, 255 * tw); return; } }
+      if (kk === 0 && tier === 2 && ar > 0.8) put(i, CH_["%"], 235 * b, 100 * b, 120 * b);    // leading edge, rose like the reel
+      else put(i, code, 228 * b, 230 * b, 248 * b);
+    });
+  }
+}
+
+// ------------------------------------------------------------------ big heart (lock / finale)
+function drawBigHeart(t, o) {
+  const S = HS * (o.scale || 1), split = o.split || 0, seam = o.seam || 0, inner = o.inner || 0, dim = o.dim == null ? 1 : o.dim;
+  forCells(HX - 1.25 * S - split, HY - 1.32 * S, HX + 1.25 * S + split, HY + 1.08 * S, (c, r, x, y, i) => {
+    if (!V(i)) return;
+    let xs = x;
+    if (split) { if (x < HX) { xs = x + split; if (xs >= HX) return; } else { xs = x - split; if (xs < HX) return; } }
+    const u = (xs - HX) / S, v = (HY - y) / S;
+    if (hf(u, v) > 0) return;
+    if (hf(u / 0.9, v / 0.9) > 0) {
+      const b = 0.8 + 0.2 * Math.sin(v * 6 - t * 2.2);
+      put(i, v < 0.25 ? (u < 0 ? CH_["\\"] : CH_["/"]) : CH_["%"], 245 * b, 55 * b, 70 * b); return;
+    }
+    if (seam > 0 && Math.abs(xs - HX) < cw * 1.6) { const b = 0.85 * seam; put(i, CH_["|"], 250 * b, 230 * b, 195 * b); return; }
+    if (inner > 0) {
+      const iu = u / 0.52, iv = (v - 0.08) / 0.52;
+      if (hf(iu, iv) <= 0 && hf(iu / 0.74, iv / 0.74) > 0) { const b = inner * (0.85 + 0.15 * Math.sin(t * 2 + v * 5)); put(i, CH_["@"], 248 * b, 228 * b, 190 * b); return; }
+    }
+    const w = 0.5 + 0.5 * Math.sin(v * 8 - t * 2.0 + u * 1.5);
+    const b = (0.42 + 0.34 * w + 0.1 * Math.sin(u * 3 + t)) * STK[i] * dim;
+    if (STV[i]) put(i, STC[i], 250 * b, 195 * b, 185 * b); else put(i, STC[i], 228 * b, 38 * b, 58 * b);
+  });
+}
+function drawLock(t, lk, lift, shake, drop) {
+  const S = HS, ox = Math.sin(t * 40) * shake * cw * 0.8, oy = drop * HS;
+  forCells(HX - 0.32 * S, HY - 0.5 * S + oy, HX + 0.32 * S, HY + 0.5 * S + oy, (c, r, x, y, i) => {
+    if (RND[i] > lk * 1.3) return;
+    const u = (x - HX - ox) / S, v = (HY + oy - y) / S;
+    if (u >= -0.25 && u <= 0.25 && v >= -0.42 && v <= 0.02) {
+      if (Math.hypot(u * 1.4, v + 0.13) < 0.065) { put(i, CH_["o"], 40, 18, 6); return; }
+      if (Math.abs(u) < 0.03 && v > -0.33 && v < -0.13) { put(i, CH_["|"], 50, 22, 8); return; }
+      const g = 0.7 + 0.3 * (v + 0.42) / 0.44 + 0.25 * Math.max(0, Math.sin(t * 2.2 - u * 10));
+      const edge = Math.abs(u) > 0.2 ? CH_["|"] : (v > -0.04 || v < -0.37) ? CH_["="] : CH_["#"];
+      put(i, edge, 255 * g, 196 * g, 96 * g); return;
+    }
+    const cy = 0.02 + lift, dv = v - cy, rr = Math.hypot(u, dv * 1.15);
+    const legL = v > 0.02 && v < cy && u >= -0.2 && u <= -0.12;
+    const legR = v > 0.02 + lift * 1.4 && v < cy && u >= 0.12 && u <= 0.2;
+    if ((dv >= 0 && rr >= 0.12 && rr <= 0.2) || legL || legR) { const b = 0.85 + 0.2 * Math.sin(t * 2 + u * 6); put(i, CH_["@"], 225 * b, 230 * b, 242 * b); }
+  });
+}
+
+// ------------------------------------------------------------------ calendar + doors
+function doorCell(d, u, v, i, t, dim, glow) {
+  const hc = Math.floor((HX + u * HS - OX) / cw) - DCELL[d][0], hr = Math.floor((HY - v * HS - OY) / ch) - DCELL[d][1];
+  const key = K(hc, hr);
+  if (dim && MINIH.has(key)) { const b = 0.85 + 0.15 * Math.sin(t * 3); put(i, CH_["@"], 255 * b, 105 * b, 150 * b); return; }
+  if (!dim && NUMM[d].has(key)) { const n = NUMC[d], b = 1 + glow * 0.5; put(i, CH_["@"], n[0] * b, n[1] * b, n[2] * b); return; }
+  let b = (0.62 + 0.22 * Math.sin(u * 5 + v * 3 + t * 1.6)) * STK[i];
+  if (dim) b *= 0.55;
+  b *= 1 + glow;
+  const col = DOORC[d];
+  if (glow > 0 && JIT[i] > 0.97) { const s = Math.pow(Math.max(0, Math.sin(t * 4 + JIT[i] * 300)), 3); if (s > .2) { put(i, CH_["*"], 255, 255, 255 * s); return; } }
+  put(i, STC[i], col[0] * b, col[1] * b, col[2] * b);
+}
+function drawCalendar(t, o = {}) {
+  const dy = o.dy || 0, pulse = 0.25 + 0.3 * Math.sin(t * 4.2);
+  forCells(HX - 1.2 * HS, HY + dy - 1.3 * HS, HX + 1.2 * HS, HY + dy + 1.05 * HS, (c, r, x, y, i) => {
+    if (!V(i)) return;
+    const u = (x - HX) / HS, v = (HY + dy - y) / HS, k = classify(u, v);
+    if (k < 0) return;
+    if (k === 0) { const b = 0.8 + 0.2 * Math.sin(v * 6 - t * 2.2); put(i, v < 0.25 ? (u < 0 ? CH_["\\"] : CH_["/"]) : CH_["%"], 245 * b, 55 * b, 70 * b); return; }
+    if (k === o.skip) return;
+    doorCell(k, u, v, i, t, opened[k], k === o.glow ? pulse : 0);
+  });
+}
+function drawDoorAt(d, px, py, k, t, dim) {
+  const s = HS * k, e = 1.3 * s, A = DB[d];
+  forCells(px - e, py - e, px + e, py + e, (c, r, x, y, i) => {
+    if (!V(i)) return;
+    const u = A.au + (x - px) / s, v = A.av - (y - py) / s;
+    if (classify(u, v) === d) doorCell(d, u, v, i, t, dim, 0);
+  });
+}
+function doorAt(x, y) {
+  const u = (x - HX) / HS, v = (HY - y) / HS;
+  if (Math.abs(u) > 1.45 || v > 1.5 || v < -1.25) return 0;
+  return v > SPLIT ? (u < 0 ? 1 : 2) : 3;
+}
+function drawFrame(p, ghosts) {
+  if (p <= 0.01) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const list = ghosts && p < 1 ? [[1, 1], [0.8, 1 - p], [0.62, 1 - p]] : [[1, 1]];
+  for (const [k, a] of list) {
+    const hw = FR * ease(p) * (p < 1 ? k : 1);
+    if (hw < 6 || a <= 0.02) continue;
+    ctx.globalAlpha = a;
+    ctx.lineWidth = 3.2; ctx.strokeStyle = "rgb(55,120,255)"; ctx.strokeRect(FCX - hw, FCY - hw, 2 * hw, 2 * hw);
+    if (hw > 20) { ctx.lineWidth = 1.2; ctx.strokeStyle = "rgb(190,212,255)"; ctx.strokeRect(FCX - hw + 5, FCY - hw + 5, 2 * hw - 10, 2 * hw - 10); }
+  }
+  ctx.globalAlpha = 1;
+}
+
+// ------------------------------------------------------------------ door 1: "I love you" heart
+function layoutWords() {
+  const r = rng(11), hs = FR * 0.68, hcx = FCX, hcy = FCY + 0.1 * hs, lh = Math.max(9, hs * 0.1);
+  const sizes = [0.62, 0.72, 0.82, 0.95].map(k => k * lh);
+  const pal = [[255, 64, 84], [255, 98, 118], [236, 40, 60], [255, 140, 160], [214, 32, 52], [255, 225, 228]];
+  const pool = PHRASES.slice(); let pi = 0;
+  const next = () => { if (pi % pool.length === 0) pool.sort(() => r() - 0.5); return pool[pi++ % pool.length]; };
+  WORDS = [];
+  for (let y = hcy - 1.2 * hs + lh / 2; y < hcy + 0.98 * hs; y += lh) {
+    const ins = x => hf((x - hcx) / hs, (hcy - y + lh * 0.32) / hs) <= 0 && hf((x - hcx) / hs, (hcy - y - lh * 0.32) / hs) <= 0;
+    let x = hcx - 1.2 * hs, runs = [];
+    while (x < hcx + 1.2 * hs) { if (ins(x)) { const a = x; while (x < hcx + 1.2 * hs && ins(x)) x++; runs.push([a + 1, x - 1]); } x++; }
+    for (const [a, b] of runs) {
+      if (b - a < 12) continue;
+      const items = []; let cx = a;
+      for (;;) {
+        let ok = null;
+        for (let k = 0; k < 8 && !ok; k++) {
+          const txt = next(), sz = sizes[(r() * sizes.length) | 0];
+          ctx.font = `bold ${sz}px ${SANS}`; const w = ctx.measureText(txt).width;
+          if (cx + w <= b) ok = { txt, sz, w };
+        }
+        if (!ok) break;
+        items.push(ok); cx += ok.w + ok.sz * 0.45;
+      }
+      if (!items.length) continue;
+      const used = items.reduce((s, it) => s + it.w, 0), gap = items.length > 1 ? (b - a - used) / (items.length - 1) : 0;
+      let px = items.length > 1 ? a : (a + b - used) / 2;
+      for (const it of items) {
+        const col = pal[r() < 0.07 ? 5 : (r() * 5) | 0], mx = px + it.w / 2;
+        let ang = Math.atan2(mx - hcx, -(y - (hcy - 0.15 * hs))); if (ang < 0) ang += TAU;
+        WORDS.push({ ...it, x: px, y, col, ord: ang + 0.15 * r() });
+        px += it.w + gap;
+      }
+    }
+  }
+  WORDS.sort((p, q) => p.ord - q.ord);
+  WORDS.forEach((w, k) => w.ti = 0.3 + 3.8 * k / WORDS.length);
+  WORDS.hcx = hcx; WORDS.hcy = hcy - 0.12 * hs; WORDS.hs = hs;
+}
+function overlayWords(tc) {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.textBaseline = "middle";
+  for (const w of WORDS) {
+    const a = clamp((tc - w.ti) / 0.4); if (a <= 0) continue;
+    ctx.font = `bold ${w.sz}px ${SANS}`;
+    ctx.fillStyle = `rgb(${w.col[0]},${w.col[1]},${w.col[2]})`;
+    ctx.globalAlpha = a;
+    if (a < 1) { const k = 1 + 0.6 * (1 - easeOut(a)), cx = w.x + w.w / 2;
+      ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * cx * (1 - k), dpr * w.y * (1 - k)); ctx.fillText(w.txt, w.x, w.y);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    } else ctx.fillText(w.txt, w.x, w.y);
+  }
+  ctx.globalAlpha = 1;
+  const a = ease((tc - 4.5) / 1.0);
+  if (a > 0) {
+    const cx = WORDS.hcx, cy = WORDS.hcy, R = WORDS.hs * 0.75;
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, R);
+    g.addColorStop(0, `rgba(0,0,0,${0.85 * a})`); g.addColorStop(0.6, `rgba(0,0,0,${0.6 * a})`); g.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g; ctx.fillRect(cx - R, cy - R, 2 * R, 2 * R);
+    const k = 0.7 + 0.3 * easeOut(a), fs = FR * 0.34;
+    ctx.save(); ctx.translate(cx, cy); ctx.scale(k, k);
+    ctx.font = `italic bold ${fs}px ${SERIF}`; ctx.textAlign = "center"; ctx.globalAlpha = a;
+    ctx.shadowColor = "rgba(255,90,130,0.9)"; ctx.shadowBlur = 18;
+    ctx.fillStyle = "rgb(255,238,242)"; ctx.fillText(NAME, 0, 0);
+    ctx.restore(); ctx.textAlign = "left"; ctx.globalAlpha = 1;
+  }
+}
+
+// ------------------------------------------------------------------ door 2: burning envelope -> rose
+const T_IN = 1.0, T_IGN = 1.3, T_BURN = 2.3, T_SPREAD = 4.4;
+let heat, sparks = [], smoke = [], fireAcc = 0, fireTick = 0, fr2 = rng(5);
+let EC, ER, EG, EB;                                    // out-params of envCell / roseCell (no allocations per cell)
+function layoutEnvelope() {
+  const e = ENV = {};
+  e.x0 = FCX - 0.8 * FR; e.x1 = FCX + 0.8 * FR; e.y0 = FCY - 0.5 * FR; e.y1 = FCY + 0.46 * FR;
+  e.tx = FCX; e.ty = e.y0 + 0.56 * (e.y1 - e.y0); e.sr = 0.17 * FR;
+  e.text = textMask("FOR " + NAME.toUpperCase(), 6, `900 #px ${SANS}`, Math.floor(1.35 * FR / cw)).set;
+  e.tc = [Math.floor((FCX - OX) / cw), Math.floor((e.y0 + 0.8 * (e.y1 - e.y0) - OY) / ch)];
+  e.bx = FCX; e.by = FCY - 0.2 * FR; e.rr = 0.3 * FR;
+  e.BD = new Float32Array(N); let m = 0;
+  for (let r = IR0; r <= IR1; r++) for (let c = IC0; c <= IC1; c++) {
+    const i = r * COLS + c, x = OX + (c + .5) * cw, y = OY + (r + .5) * ch, dx = x - e.tx, dy = y - e.ty, th = Math.atan2(dy, dx);
+    e.BD[i] = Math.hypot(dx, dy) * (1 + 0.14 * Math.sin(5 * th + 1.7) + 0.08 * Math.sin(9 * th - 0.6)) + JIT[i] * cw * 1.8;
+    m = Math.max(m, e.BD[i]);
+  }
+  e.maxBD = m; e.bandF = cw * 2.2; e.bandC = cw * 3.5;
+}
+const burnR = tc => Math.pow(clamp((tc - T_BURN) / T_SPREAD), 1.1) * (ENV.maxBD + ENV.bandF + 4);
+const inEnv = (x, y) => x >= ENV.x0 && x <= ENV.x1 && y >= ENV.y0 && y <= ENV.y1;
+const ENVCH = "@#%&8$B@#%@&".split("").map(C);
+function segDist(px, py, ax, ay, bx, by) { const dx = bx - ax, dy = by - ay, t = clamp(((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)); return Math.hypot(px - ax - t * dx, py - ay - t * dy); }
+function envCell(x, y, c, r, i, tc) {
+  const e = ENV; if (!inEnv(x, y)) return false;
+  if (x - e.x0 < cw || e.x1 - x < cw || y - e.y0 < ch || e.y1 - y < ch) { EC = CH_["/"]; ER = 215; EG = 172; EB = 130; return true; }
+  const sd = Math.hypot((x - e.tx) / e.sr, (y - e.ty) / (e.sr * 0.9));
+  if (sd < 1) {
+    const ign = clamp((tc - T_IGN) / (T_BURN - T_IGN));
+    const emb = hf((x - e.tx) / (e.sr * 0.6), (e.ty - y) / (e.sr * 0.6) + 0.15) <= 0;
+    EC = CH_["@"];
+    if (emb) { ER = 255; EG = 190 - 60 * ign; EB = 205 - 150 * ign; }
+    else { const b = 0.85 + 0.15 * Math.sin(tc * 4); ER = lerp(200, 255, ign) * b; EG = lerp(30, 120, ign) * b; EB = lerp(70, 20, ign) * b; }
+    return true;
+  }
+  if (segDist(x, y, e.x0, e.y0, e.tx, e.ty) < cw * 0.7) { EC = CH_["\\"]; ER = 150; EG = 98; EB = 62; return true; }
+  if (segDist(x, y, e.x1, e.y0, e.tx, e.ty) < cw * 0.7) { EC = CH_["/"]; ER = 150; EG = 98; EB = 62; return true; }
+  if (e.text.has(K(c - e.tc[0], r - e.tc[1]))) { EC = CH_["#"]; ER = 225; EG = 30; EB = 52; return true; }
+  const flap = y < e.ty - Math.abs(x - e.tx) * (e.ty - e.y0) / (e.tx - e.x0);
+  const b = 0.6 + 0.2 * JIT[i] + (flap ? 0.14 - 0.12 * (y - e.y0) / (e.ty - e.y0) : -0.12 * (y - e.ty) / (e.y1 - e.ty));
+  EC = ENVCH[(c * 3 + r) % ENVCH.length]; ER = 248 * b; EG = 208 * b; EB = 160 * b; return true;
+}
+function roseCell(x, y, tc) {
+  const e = ENV, bloom = ease((tc - T_BURN - 0.4) / 3.2), R0 = e.rr * (0.62 + 0.38 * bloom);
+  const dx = x - e.bx, dy = y - e.by, rr = Math.hypot(dx, dy) / R0, th = Math.atan2(dy, dx);
+  const edge = 1 + (0.06 + 0.07 * bloom) * Math.sin(5 * th + 0.6) + 0.04 * Math.sin(9 * th);
+  if (rr < edge && dy > -R0 * (0.72 + 0.12 * bloom)) {
+    const sw = th + rr * (8 - 3.5 * bloom) - tc * 0.12;
+    const band = rr * (2.6 + 0.8 * bloom) + 0.35 * Math.sin(3 * sw);
+    const f = band - Math.floor(band);
+    const light = 0.62 + 0.38 * (1 - rr) + 0.22 * (-dx - dy) / (R0 * 1.4);
+    if (rr > edge - 0.14) { EC = dx < 0 ? CH_["("] : CH_[")"]; ER = 255 * light; EG = 88 * light; EB = 112 * light; return true; }
+    if (f < 0.2) { EC = rr < 0.45 ? CH_["@"] : (dx < 0 ? CH_["("] : CH_[")"]); ER = 255 * light; EG = 118 * light; EB = 140 * light; return true; }
+    EC = rr < 0.28 ? CH_["@"] : f < 0.6 ? CH_["%"] : CH_["#"];
+    const k = light * (0.7 + 0.35 * f); ER = 205 * k; EG = 24 * k; EB = 50 * k; return true;
+  }
+  const top = e.by + R0 * 0.8, bot = FCY + FR * 0.7;
+  if (dy > R0 * 0.55 && dy < R0 * 0.95 && Math.abs(dx) < R0 * 0.55 * (1 - (dy - R0 * 0.55) / (R0 * 0.5))) {
+    EC = CH_["v"]; ER = 60; EG = 185; EB = 90; return true;
+  }
+  if (y >= top && y <= bot) {
+    const sx = e.bx + Math.sin((y - top) / FR * 3.2) * FR * 0.045;
+    if (Math.abs(x - sx) < cw * 0.75) { EC = CH_["|"]; ER = 80; EG = 200; EB = 100; return true; }
+    if (Math.abs(x - sx) < cw * 1.6 && JIT[cellAt(sx, y)] > 0.8 && hash(Math.floor((y - OY) / ch)) > 0.6) { EC = x < sx ? CH_["<"] : CH_[">"]; ER = 70; EG = 160; EB = 85; return true; }
+  }
+  for (const [lx, ly, a, ang] of [[e.bx - FR * 0.17, top + FR * 0.3, FR * 0.16, -0.5], [e.bx + FR * 0.16, top + FR * 0.16, FR * 0.14, 0.55]]) {
+    const ex = x - lx, ey = y - ly, ux = ex * Math.cos(ang) + ey * Math.sin(ang), uy = -ex * Math.sin(ang) + ey * Math.cos(ang);
+    const q = (ux / a) ** 2 + (uy / (a * 0.42)) ** 2;
+    if (q < 1) {
+      if (Math.abs(uy) < ch * 0.4) { EC = CH_["-"]; ER = 150; EG = 240; EB = 160; return true; }
+      const b = 0.62 + 0.38 * (1 - q); EC = q > 0.7 ? CH_["%"] : CH_["#"]; ER = 50 * b; EG = 175 * b; EB = 82 * b; return true;
+    }
+  }
+  return false;
+}
+function d2Start() { heat.fill(0); sparks = []; smoke = []; fireAcc = 0; fr2 = rng(5); }
+function d2Update(tc, dt) {
+  fireAcc += dt;
+  const e = ENV, R = fr2;
+  while (fireAcc > 1 / 30) {
+    fireAcc -= 1 / 30; fireTick++;
+    const rb = burnR(tc), ign = clamp((tc - T_IGN) / (T_BURN - T_IGN)), live = tc < T_BURN + T_SPREAD + 0.3;
+    for (let r = IR0; r <= IR1; r++) for (let c = IC0; c <= IC1; c++) {
+      const i = r * COLS + c, x = OX + (c + .5) * cw, y = OY + (r + .5) * ch;
+      let src = 0;
+      if (ign > 0 && tc < T_BURN + 0.4 && Math.hypot(x - e.tx, (y - e.ty) * 1.4) < e.sr * (0.4 + 0.9 * ign)) src = ign * (0.55 + 0.45 * R());
+      if (live && tc >= T_BURN && inEnv(x, y) && e.BD[i] < rb && e.BD[i] > rb - e.bandF) src = 0.7 + 0.3 * R();
+      const sc = Math.min(IC1, Math.max(IC0, c + ((R() * 3) | 0) - 1));
+      const below = r < IR1 ? heat[(r + 1) * COLS + sc] : 0;
+      const h = below - (0.04 + R() * 0.12);
+      heat[i] = Math.max(h, src, 0);
+    }
+    if (tc >= T_BURN && live) {
+      for (let k = 0; k < 7; k++) {
+        const th = R() * TAU, x = e.tx + Math.cos(th) * rb * 0.92, y = e.ty + Math.sin(th) * rb * 0.92;
+        if (!inEnv(x, y)) continue;
+        sparks.push([x, y, (R() - 0.5) * 50, -(50 + R() * 150), 0, 0.5 + R() * 1.1]);
+        if (R() < 0.3) smoke.push([x, y, (R() - 0.5) * 10, -(16 + R() * 26), 0, 1.8 + R() * 1.8]);
+      }
+    } else if (ign > 0 && tc < T_BURN && R() < 0.5) sparks.push([e.tx + (R() - .5) * e.sr, e.ty - e.sr * 0.3, (R() - .5) * 30, -(40 + R() * 80), 0, 0.5 + R() * 0.6]);
+    if (tc > T_BURN + T_SPREAD * 0.7 && R() < 0.25)
+      sparks.push([e.bx + (R() - .5) * 2.2 * e.rr, e.by + (R() - .3) * 1.6 * e.rr, (R() - .5) * 14, -(18 + R() * 40), 0, 1.4 + R() * 1.4]);
+  }
+  for (const p of sparks) { p[0] += (p[2] + Math.sin(p[4] * 9 + p[5] * 20) * 18) * dt; p[1] += p[3] * dt; p[3] *= 1 - 0.6 * dt; p[4] += dt; }
+  for (const p of smoke) { p[0] += (p[2] + Math.sin(p[4] * 1.7 + p[5] * 9) * 10) * dt; p[1] += p[3] * dt; p[4] += dt; }
+  sparks = sparks.filter(p => p[4] < p[5]).slice(-500); smoke = smoke.filter(p => p[4] < p[5]).slice(-200);
+}
+const FIRE = ".'^*()%#".split("").map(C);
+function fireColor(h) {
+  if (h > 0.8) return [255, lerp(215, 250, (h - .8) / .2), lerp(90, 210, (h - .8) / .2)];
+  if (h > 0.55) return [255, lerp(130, 215, (h - .55) / .25), lerp(30, 90, (h - .55) / .25)];
+  if (h > 0.3) return [lerp(210, 255, (h - .3) / .25), lerp(45, 130, (h - .3) / .25), lerp(18, 30, (h - .3) / .25)];
+  return [lerp(70, 210, (h - .1) / .2), lerp(12, 45, (h - .1) / .2), lerp(8, 18, (h - .1) / .2)];
+}
+function d2Draw(tc) {
+  const e = ENV, rb = burnR(tc), burning = tc >= T_BURN;
+  for (let r = IR0; r <= IR1; r++) for (let c = IC0; c <= IC1; c++) {
+    const i = r * COLS + c, x = OX + (c + .5) * cw, y = OY + (r + .5) * ch;
+    if (!burning) { if (RND[i] < tc / T_IN * 1.4 && envCell(x, y, c, r, i, tc)) put(i, EC, ER, EG, EB); continue; }
+    const bd = e.BD[i];
+    if (bd < rb - e.bandF) {
+      if (roseCell(x, y, tc)) { put(i, EC, ER, EG, EB); continue; }
+      const k = (rb - e.bandF - bd) / (cw * 4);
+      if (k < 1 && inEnv(x, y) && JIT[i] > 0.5) { const f = (1 - k) * (0.6 + 0.4 * Math.sin(tc * 13 + JIT[i] * 60)); put(i, JIT[i] > 0.8 ? CH_[","] : CH_["."], 255 * f, 110 * f, 30 * f); }
+      continue;
+    }
+    if (!envCell(x, y, c, r, i, tc)) continue;
+    if (bd < rb) { const f = (rb - bd) / e.bandF, col = fireColor(1 - f * 0.6); put(i, EC, col[0], col[1], col[2]); }
+    else if (bd < rb + e.bandC) {
+      const k = (bd - rb) / e.bandC;
+      if (k < 0.3) { const m = k / 0.3; put(i, CH_["%"], lerp(255, 70, m), lerp(120, 28, m), lerp(30, 12, m)); }
+      else { const m = (k - 0.3) / 0.7; put(i, m < 0.5 ? CH_["&"] : EC, lerp(70, ER, m), lerp(28, EG, m), lerp(12, EB, m)); }
+    } else put(i, EC, ER, EG, EB);
+  }
+  for (const [x, y, , , age, life] of smoke) {
+    const i = cellAt(x, y); if (i < 0 || !inFrame(i)) continue;
+    const k = Math.sin(Math.PI * age / life) * 0.55; put(i, age < life * 0.5 ? CH_["~"] : CH_["."], 140 * k, 135 * k, 150 * k);
+  }
+  for (let r = IR0; r <= IR1; r++) for (let c = IC0; c <= IC1; c++) {
+    const i = r * COLS + c, h = heat[i]; if (h < 0.1) continue;
+    const col = fireColor(h); let ci = Math.min(FIRE.length - 1, (h * FIRE.length) | 0);
+    if (ci === 4 || ci === 5) ci = 4 + ((i + fireTick) & 1);
+    put(i, FIRE[ci], col[0], col[1], col[2]);
+  }
+  for (const [x, y, , vy, age, life] of sparks) {
+    const i = cellAt(x, y); if (i < 0 || !inFrame(i)) continue;
+    const k = age / life, col = k < 0.5 ? [255, lerp(245, 150, k * 2), lerp(190, 50, k * 2)] : [lerp(255, 130, (k - .5) * 2), lerp(150, 30, (k - .5) * 2), 20];
+    put(i, k < 0.3 ? CH_["*"] : vy < 0 ? CH_["'"] : CH_["."], col[0], col[1], col[2]);
+  }
+  if (tc > T_BURN + T_SPREAD * 0.8) for (let k = 0; k < 14; k++) {
+    const a = k * 2.4, rr = e.rr * (1.35 + 0.35 * Math.sin(k * 1.7)), b = Math.pow(Math.max(0, Math.sin(tc * 2.5 + k)), 3);
+    const i = cellAt(e.bx + Math.cos(a) * rr, e.by + Math.sin(a) * rr * 0.9); if (b > 0.05 && i >= 0 && inFrame(i)) put(i, CH_["*"], 255 * b, 240 * b, 205 * b);
+  }
+}
+
+// ------------------------------------------------------------------ door 3: locket
+const T_DESC = 1.8, T_OPEN = 2.8, T_OPEN_D = 1.2;
+function locketHeart(cx, cy, s, kind, tc, reveal) {
+  const sheen = fract(tc * 0.35) * 3.2 - 1.2;
+  forCells(cx - 1.2 * s, cy - 1.3 * s, cx + 1.2 * s, cy + 1.05 * s, (c, r, x, y, i) => {
+    if (c < IC0 || c > IC1 || r < IR0 || r > IR1) return;
+    const u = (x - cx) / s, v = (cy - y) / s;
+    if (hf(u, v) > 0) return;
+    const sh = Math.exp(-Math.pow((u - v * 0.7 - sheen) / 0.2, 2));
+    if (hf(u / 0.76, v / 0.76) > 0) {
+      const b = 0.68 + 0.25 * Math.sin(u * 4 + v * 3 - tc * 3) + 0.6 * sh;
+      put(i, C("(_)"[c % 3]), 226 * b, 230 * b, 246 * b); return;
+    }
+    if (kind === "closed" || RND[i] > reveal * 1.4) {
+      const sw = Math.abs(Math.sin(Math.hypot(u, v - 0.2) * 13 - Math.atan2(v - 0.2, u) * 2)) < 0.32;
+      const emb = hf(u / 0.32, (v - 0.12) / 0.32) <= 0;
+      const b = (emb ? 1.0 : sw ? 0.78 : 0.5) + 0.7 * sh;
+      put(i, emb ? CH_["#"] : sw ? CH_[":"] : CH_["."], 240 * b, 192 * b, 100 * b); return;
+    }
+    if (kind === "left") {
+      if (hf(u / 0.55, (v - 0.08) / 0.55) <= 0) { const b = 0.85 + 0.15 * Math.sin(tc * 5); put(i, CH_["@"], 245 * b, 52 * b, 76 * b); }
+      else put(i, CH_["."], 130, 42, 58);
+    } else {
+      const ic = [Math.floor((cx - OX) / cw), Math.floor((cy - 0.12 * s - OY) / ch)];
+      if (INITM.has(K(c - ic[0], r - ic[1]))) put(i, CH_["@"], 120, 62, 20);
+      else { const b = 0.72 + 0.2 * JIT[i] + 0.5 * sh; put(i, (c + r) % 2 ? CH_["#"] : CH_["="], 238 * b, 192 * b, 92 * b); }
+    }
+  });
+}
+function d3Draw(tc) {
+  const s0 = FR * 0.3, ty = FCY - FR * 0.06;
+  const p = tc / T_DESC, ly = p < 1 ? lerp(FCY - FR * 1.55, ty, 1 - Math.pow(1 - p, 3) + Math.sin(p * Math.PI) * 0.06) : ty;
+  const lx = FCX + Math.sin(tc * 3.1) * FR * 0.07 * Math.exp(-tc * 0.6);
+  const bailY = ly - 1.2 * s0;
+  for (const ax of [FCX - FR * 0.6, FCX + FR * 0.6]) {
+    const ay = FCY - FR + 10, n = Math.max(2, Math.floor(Math.hypot(lx - ax, bailY - ay) / (cw * 1.1)));
+    for (let j = 0; j < n; j++) {
+      const x = lerp(ax, lx, j / n), y = lerp(ay, bailY, j / n) + Math.sin(j / n * Math.PI) * ch * 0.6, i = cellAt(x, y);
+      if (i >= 0 && inFrame(i)) { const b = 0.75 + 0.25 * Math.sin(tc * 3 - j * 0.6); put(i, j % 2 ? CH_["o"] : CH_["."], 205 * b, 210 * b, 228 * b); }
+    }
+  }
+  forCells(lx - 0.22 * s0, bailY - 0.25 * s0, lx + 0.22 * s0, bailY + 0.2 * s0, (c, r, x, y, i) => {
+    if (inFrame(i) && Math.abs(Math.hypot(x - lx, (y - bailY) * 0.8) - 0.13 * s0) < 0.07 * s0) put(i, CH_["o"], 215, 218, 232);
+  });
+  const q = ease((tc - T_OPEN) / T_OPEN_D);
+  if (q <= 0) { locketHeart(lx, ly, s0, "closed", tc, 0); return; }
+  const k = lerp(1, 0.84, q), off = q * s0 * 1.18, rev = ease((tc - T_OPEN - 0.3) / 0.9);
+  locketHeart(lx - off, ly, s0 * k, "left", tc, rev);
+  locketHeart(lx + off, ly, s0 * k, "right", tc, rev);
+  for (let j = 0; j < 18; j++) {
+    const a = j * 2.3 + tc * 0.4, rr = s0 * (2.0 + 0.3 * Math.sin(j * 1.3)), b = Math.pow(Math.max(0, Math.sin(tc * 3 + j * 1.7)), 3) * rev;
+    const i = cellAt(lx + Math.cos(a) * rr, ly + Math.sin(a) * rr * 0.72); if (b > 0.05 && i >= 0 && inFrame(i)) put(i, CH_["*"], 255 * b, 240 * b, 210 * b);
+  }
+}
+
+// ------------------------------------------------------------------ finale
+let floaters = [], ffr = rng(3);
+function layoutName() {
+  const r = rng(9), cx = HX, cy = HY - 0.12 * HS, cc = Math.floor((cx - OX) / cw), cr = Math.floor((cy - OY) / ch);
+  const minDc = Math.min(...NAMEM.keys.map(k => k[0])), span = Math.max(1, NAMEM.cols);
+  NAMEP = NAMEM.keys.map(([dc, dr]) => {
+    const tx = OX + (cc + dc + .5) * cw, ty = OY + (cr + dr + .5) * ch, a = r() * TAU, R = Math.max(W, H) * (0.45 + 0.3 * r());
+    return { tx, ty, sx: cx + Math.cos(a) * R, sy: cy + Math.sin(a) * R, curve: (r() - 0.5) * 0.6, delay: 0.4 + 1.6 * (dc - minDc) / span + r() * 0.6 };
+  });
+}
+function beat(t) { const p = fract(t / 1.25); return Math.exp(-Math.pow((p - 0.05) / 0.05, 2)) + 0.6 * Math.exp(-Math.pow((p - 0.22) / 0.05, 2)); }
+function finDraw(tf, T) {
+  for (const [x, y, , , age, life] of floaters) {
+    const k = Math.sin(Math.PI * age / life) * 0.75, c0 = Math.floor((x - OX) / cw), r0 = Math.floor((y - OY) / ch);
+    for (const [dc, dr] of FLOATH) { const c = c0 + dc, r = r0 + dr; if (c >= 0 && r >= 0 && c < COLS && r < ROWS) put(r * COLS + c, CH_["@"], 255 * k, 105 * k, 145 * k); }
+  }
+  drawWings(T);
+  drawBigHeart(T, { scale: 1 + 0.03 * beat(tf), dim: 1 - 0.5 * ease((tf - 0.3) / 1.2) });
+  const F = 1.4;
+  for (const p of NAMEP) {
+    const f = (tf - p.delay) / F;
+    if (f <= 0) continue;
+    if (f < 1) {
+      for (let k = 2; k >= 0; k--) {
+        const g = ease(Math.max(0, f - k * 0.035)), dx = p.tx - p.sx, dy = p.ty - p.sy;
+        const x = p.sx + dx * g - dy * p.curve * Math.sin(Math.PI * g), y = p.sy + dy * g + dx * p.curve * Math.sin(Math.PI * g);
+        const i = cellAt(x, y); if (i < 0) continue;
+        const b = k ? 0.5 / k : 1; put(i, k ? CH_["."] : CH_["*"], 255 * b, 235 * b, 225 * b);
+      }
+    } else {
+      const i = cellAt(p.tx, p.ty), fl = Math.exp(-(f - 1) * F * 4), b = 0.95 + 0.08 * Math.sin(T * 3 + p.tx * 0.05) + fl * 0.4;
+      if (i >= 0) put(i, CH_["@"], 255 * b, lerp(235, 255, fl) * b, lerp(225, 255, fl) * b);
+    }
+  }
+  if (tf > 2) for (let k = 0; k < 22; k++) {
+    const a = k * 2.39996, rr = HS * (1.35 + 0.45 * hash(k)), b = Math.pow(Math.max(0, Math.sin(T * (1.5 + hash(k + 9)) + k)), 4);
+    const i = cellAt(HX + Math.cos(a) * rr * 1.2, HY - 0.1 * HS + Math.sin(a) * rr);
+    if (b > 0.05 && i >= 0) put(i, b > 0.6 ? CH_["*"] : CH_["+"], 255 * b, 230 * b, 240 * b);
+  }
+}
+
+// ------------------------------------------------------------------ state machine
+let state = "intro", st = 0, T = 0, door = 0, opened = [false, false, false, false];
+const END = [0, 6.6, 10.6, 7.8];
+const go = s => { state = s; st = 0; };
+const nextDoor = () => opened[1] ? opened[2] ? opened[3] ? 0 : 3 : 2 : 1;
+let burst = [];
+function tap(x, y) {
+  startAudio();
+  if (state === "intro") { go("unlock"); for (let k = 0; k < 40; k++) { const a = TAU * k / 40 + Math.random() * .1, s = 60 + Math.random() * 160;
+    burst.push([HX, HY - 0.05 * HS, Math.cos(a) * s, Math.sin(a) * s * 0.7, 0, 0.6 + Math.random() * 0.8]); } }
+  else if (state === "cal") { const d = doorAt(x, y); if (d) { door = d; go("open"); } }
+  else if (state === "content" && st > END[door]) { opened[door] = true; go("close"); }
+}
+function update(dt) {
+  st += dt; T += dt;
+  if (state === "unlock" && st >= 2.7) go("cal");
+  else if (state === "open" && st >= 1.3) { go("content"); if (door === 2) d2Start(); }
+  else if (state === "content" && door === 2) d2Update(st, dt);
+  else if (state === "close" && st >= 1.5) go(opened[1] && opened[2] && opened[3] ? "fin_in" : "cal");
+  else if (state === "fin_in" && st >= 2.0) go("fin");
+  if (state === "fin_in" || state === "fin") {
+    if (ffr() < dt / 0.4) { const s = ffr() < .5 ? -1 : 1;
+      floaters.push([HX + s * (0.4 + ffr() * 1.4) * HS, HY + 1.4 * HS + ffr() * 40, (ffr() - .5) * 20, -(60 + ffr() * 70), 0, 4 + ffr() * 3]); }
+    for (const f of floaters) { f[0] += (f[2] + Math.sin(f[4] * 2.3) * 16) * dt; f[1] += f[3] * dt; f[4] += dt; }
+    floaters = floaters.filter(f => f[4] < f[5]);
+  }
+  for (const p of burst) { p[0] += p[2] * dt; p[1] += p[3] * dt; p[2] *= 1 - 2 * dt; p[3] = p[3] * (1 - 2 * dt) + 40 * dt; p[4] += dt; }
+  burst = burst.filter(p => p[4] < p[5]);
+}
+
+// ------------------------------------------------------------------ render
+function render() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, cv.width, cv.height);
+  const vg = ctx.createRadialGradient(cv.width / 2, HY * dpr, 0, cv.width / 2, HY * dpr, Math.max(cv.width, cv.height) * 0.7);
+  vg.addColorStop(0, "rgb(16,6,20)"); vg.addColorStop(1, "rgb(0,0,0)");
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, cv.width, cv.height);
+  gCh.fill(0);
+  mask(0, 9);
+  const s = state, contentMode = s === "open" || s === "content" || s === "close";
+  drawStars(T, s === "content");
+  let frameP = 0, ghosts = false;
+  if (s === "intro") {
+    drawWings(T); drawBigHeart(T, { seam: 1, inner: 1 }); drawLock(T, 1, 0, 0, 0);
+  } else if (s === "unlock") {
+    const lift = easeOut(st / 0.5) * 0.12, lk = 1 - ease((st - 0.7) / 0.4), shake = Math.max(0, 1 - st / 0.35) * 1.2, drop = ease((st - 0.65) / 0.5) * 0.25;
+    const split = ease((st - 1.0) / 1.2) * HS * 0.95, fade = 1 - ease((st - 1.4) / 1.1);
+    if (st > 0.9) { mask(0, 9); drawCalendar(T); }
+    mask(0, 9); drawWings(T);
+    mask(0, 0.001 + fade * 1.5);
+    drawBigHeart(T, { split, seam: 1 - ease((st - 0.8) / 0.4), inner: 1 - ease((st - 0.7) / 0.5) });
+    mask(0, 9);
+    if (lk > 0) drawLock(T, lk, lift, shake, drop);
+  } else if (s === "cal") {
+    drawWings(T); drawCalendar(T, { glow: nextDoor() });
+  } else if (contentMode) {
+    const d = door;
+    if (s === "close") {
+      const fp = 1 - ease(st / 0.5), rise = 1 - easeOut((st - 0.3) / 1.15);
+      frameP = fp;
+      if (st > 0.3) { drawWings(T, rise * H * 0.75); drawCalendar(T, { dy: rise * H * 0.75 }); }
+      mask(0, 1.5 * (1 - ease(st / 0.6)));
+      drawDoorAt(d, PED[d][0], PED[d][1], PK, T, true);
+    } else {
+      const p = s === "open" ? ease(st / 1.3) : 1;
+      if (p < 1) {
+        mask(0, 1.5 - p * 1.9); drawWings(T); drawCalendar(T, { skip: d });
+        mask(0, 9);
+      }
+      const A = DB[d];
+      drawDoorAt(d, lerp(HX + A.au * HS, PED[d][0], p), lerp(HY - A.av * HS, PED[d][1], p), lerp(1, PK, p), T, false);
+      frameP = p; ghosts = true;
+      if (s === "content") { if (d === 2) d2Draw(st); else if (d === 3) d3Draw(st); }
+    }
+  } else if (s === "fin_in") {
+    const q = ease(st / 2.0);
+    mask(q, 9); drawWings(T); drawCalendar(T);
+    mask(0, q); finDraw(-1, T);
+    mask(0, 9);
+  } else if (s === "fin") finDraw(st, T);
+  for (const [x, y, , , age, life] of burst) {
+    const i = cellAt(x, y), k = 1 - age / life; if (i >= 0) put(i, k > .5 ? CH_["*"] : CH_["."], 255 * k, 225 * k, 150 * k);
+  }
+  drawGrid();
+  drawFrame(frameP, ghosts);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (s === "content") {
+    if (door === 1) overlayWords(st);
+    else if (door === 2) caption(ROSE_LINE, FCY + FR * 0.84, st - (T_BURN + T_SPREAD + 0.6));
+    else caption(LOCKET_LINE, FCY + FR * 0.8, st - (T_OPEN + T_OPEN_D + 0.4));
+  }
+  if (s === "fin") caption(FINAL_LINE, HY + 1.32 * HS, st - 3.4, U * 0.058);
+  // bloom: blur a downscaled copy and add it back
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  b1.globalCompositeOperation = "copy"; b1.drawImage(cv, 0, 0, bc1.width, bc1.height);
+  b2.globalCompositeOperation = "copy"; b2.drawImage(bc1, 0, 0, bc2.width, bc2.height);
+  ctx.globalCompositeOperation = "lighter";
+  ctx.globalAlpha = 0.55; ctx.drawImage(bc2, 0, 0, cv.width, cv.height);
+  ctx.globalAlpha = 0.35; ctx.drawImage(bc1, 0, 0, cv.width, cv.height);
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over";
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (!STILL) {
+    let hint = null;
+    if (s === "intro" && T > 1.5) hint = HINT_LOCK;
+    else if (s === "cal" && st > 0.8 && nextDoor()) hint = HINT_DOOR.replace("#", nextDoor());
+    else if (s === "content" && st > END[door]) hint = HINT_BACK;
+    if (hint) {
+      const a = 0.62 + 0.22 * Math.sin(T * 2.5);
+      ctx.font = `${Math.round(Math.max(12, U * 0.034))}px ${SANS}`; ctx.textAlign = "center";
+      ctx.fillStyle = `rgba(215,205,230,${a})`; ctx.fillText(hint.split("").join(" "), W / 2, H - 46 - safeB);
+      ctx.textAlign = "left";
+    }
+  }
+  signature(s === "fin" ? 0.5 + 0.4 * ease((st - 4) / 1.5) : 0.42);
+  const k = STILL ? 0 : 1 - clamp(T / 0.9);
+  if (k > 0) { ctx.fillStyle = `rgba(0,0,0,${k})`; ctx.fillRect(0, 0, W, H); }
+}
+function caption(text, y, t, size) {
+  const a = ease(t / 1.0); if (a <= 0) return;
+  ctx.font = `italic ${size || Math.round(FR * 0.1)}px ${SERIF}`; ctx.textAlign = "center";
+  ctx.shadowColor = "rgba(255,120,150,0.8)"; ctx.shadowBlur = 12;
+  ctx.fillStyle = `rgba(255,232,236,${a})`; ctx.fillText(text, W / 2, y + (1 - a) * 6);
+  ctx.shadowBlur = 0; ctx.textAlign = "left";
+}
+function signature(a) {
+  const fs = Math.round(Math.max(11, U * 0.036));
+  ctx.save(); ctx.translate(W - 18, H - 18 - safeB); ctx.rotate(-0.07);
+  ctx.font = `italic ${fs}px ${SERIF}`; ctx.textAlign = "right";
+  ctx.shadowColor = "rgba(255,200,140,0.75)"; ctx.shadowBlur = 8;
+  ctx.fillStyle = `rgba(240,214,170,${a})`; ctx.fillText(SIGNATURE.toUpperCase().split("").join(" "), 0, 0);
+  ctx.globalAlpha = a * 0.6; ctx.fillRect(-fs * 3.4, fs * 0.3, fs * 3.4, 0.7);
+  ctx.restore();
+}
+
+// ------------------------------------------------------------------ audio
+const audio = new Audio(); let audioStarted = false, audioBad = false;
+const muteBtn = document.getElementById("mute");
+audio.loop = true; audio.preload = "auto"; audio.addEventListener("error", () => { audioBad = true; muteBtn.hidden = true; }); audio.src = SONG;
+function startAudio() {
+  if (audioStarted || audioBad || STILL) return;
+  audioStarted = true;
+  // shortcut: iOS ignores .volume, so the fade-in only happens on Android/desktop; iPhones start at full volume
+  audio.volume = 0;
+  audio.play().then(() => {
+    muteBtn.hidden = false;
+    const t0 = performance.now(), f = () => { const k = (performance.now() - t0) / 4000; audio.volume = Math.min(0.85, k * 0.85); if (k < 1) requestAnimationFrame(f); }; f();
+  }).catch(() => { audioStarted = false; });
+}
+muteBtn.addEventListener("pointerdown", e => e.stopPropagation());
+muteBtn.addEventListener("click", e => {
+  e.stopPropagation(); audio.muted = !audio.muted;
+  document.getElementById("waves").style.display = audio.muted ? "none" : "";
+  document.getElementById("cross").style.display = audio.muted ? "" : "none";
+  muteBtn.setAttribute("aria-label", audio.muted ? "Unmute music" : "Mute music");
+});
+document.addEventListener("visibilitychange", () => { if (!audioStarted) return; if (document.hidden) audio.pause(); else audio.play().catch(() => {}); });
+
+// ------------------------------------------------------------------ input + loop
+cv.addEventListener("pointerdown", e => { e.preventDefault(); tap(e.clientX, e.clientY); });
+for (const ev of ["touchstart", "touchmove", "gesturestart", "dblclick", "contextmenu"]) document.addEventListener(ev, e => { if (e.target !== muteBtn && !muteBtn.contains(e.target)) e.preventDefault(); }, { passive: false });
+let resizeT = 0; addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout(layout, 120); });
+let last = performance.now(), perfN = 0, perfT = 0;
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  // shortcut: one-way quality drop if the phone can't keep ~40 fps; good enough for a single viewer
+  if (++perfN > 20 && perfN <= 110) { perfT += dt; if (perfN === 110 && perfT / 90 > 0.025 && dpr > 1.5) { maxDpr = Math.max(1.5, dpr - 1); layout(); } }
+  update(dt); render();
+  requestAnimationFrame(frame);
+}
+layout();
+if (STILL) { T = 4.2; }
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
